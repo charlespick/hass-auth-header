@@ -3,6 +3,7 @@
 Allow access to users based on a header set by a reverse-proxy.
 """
 import logging
+from ipaddress import ip_address
 from typing import Any, Dict, List, Optional, cast
 
 from aiohttp.web import Request
@@ -14,9 +15,11 @@ from homeassistant.auth.providers.trusted_networks import (
     IPAddress,
 )
 from homeassistant.core import callback
+from homeassistant.helpers.http import current_request
 
 CONF_USERNAME_HEADER = "username_header"
 CONF_ALLOW_BYPASS_LOGIN = "allow_bypass_login"
+CONF_DEBUG = "debug"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -40,16 +43,24 @@ class HeaderAuthProvider(AuthProvider):
 
     async def async_login_flow(self, context: Optional[Dict]) -> LoginFlow:
         """Return a flow to login."""
-        assert context is not None
         header_name = self.config[CONF_USERNAME_HEADER]
-        request = cast(Request, context.get("request"))
+        request = current_request.get()
+        if request is None:
+            _LOGGER.warning("Login flow started outside an HTTP request, returning empty flow")
+            return HeaderLoginFlow(
+                self, None, [], None, self.config[CONF_ALLOW_BYPASS_LOGIN]
+            )
+        if self.config[CONF_DEBUG]:
+            _LOGGER.debug(request.headers)
+        conn_ip_address = get_actual_ip(request)
+        _LOGGER.debug("Got actual IP %s", conn_ip_address)
         if header_name not in request.headers:
             _LOGGER.info("No header set, returning empty flow")
             return HeaderLoginFlow(
                 self,
                 None,
                 [],
-                cast(IPAddress, context.get("conn_ip_address")),
+                conn_ip_address,
                 self.config[CONF_ALLOW_BYPASS_LOGIN],
             )
         remote_user = request.headers[header_name].casefold()
@@ -62,7 +73,7 @@ class HeaderAuthProvider(AuthProvider):
             self,
             remote_user,
             available_users,
-            cast(IPAddress, context.get("conn_ip_address")),
+            conn_ip_address,
             self.config[CONF_ALLOW_BYPASS_LOGIN],
         )
 
@@ -101,6 +112,9 @@ class HeaderAuthProvider(AuthProvider):
         Raise InvalidAuthError if not.
         Raise InvalidAuthError if trusted_proxies is not configured.
         """
+        if ip_addr is None:
+            raise InvalidAuthError("No connection IP address")
+
         if not self.hass.http.trusted_proxies:
             _LOGGER.warning("trusted_proxies is not configured")
             raise InvalidAuthError("trusted_proxies is not configured")
@@ -111,6 +125,21 @@ class HeaderAuthProvider(AuthProvider):
         ):
             _LOGGER.warning("Remote IP not in trusted proxies: %s", ip_addr)
             raise InvalidAuthError("Not in trusted_proxies")
+
+
+def get_actual_ip(request: Request) -> IPAddress | None:
+    """Get the address of the peer that sent the request.
+
+    request.remote is the X-Forwarded-For client once HA has accepted the
+    request from a trusted proxy, so it can't tell us the proxy itself.
+    """
+    peername = request._transport_peername
+    if isinstance(peername, (list, tuple)):
+        peername = peername[0]
+    try:
+        return ip_address(peername)
+    except ValueError:
+        return None
 
 
 class HeaderLoginFlow(LoginFlow):
