@@ -44,15 +44,12 @@ See https://github.com/goauthentik/authentik/issues/884#issuecomment-851542477
 
 ## How it works
 
-On boot, two main things are done when the integration is enabled:
+On boot, the Header Authentication Provider is injected into the providers, *before* the other authentication providers.
+This ensures that Header auth is tried first, and if it fails the user can still use username/password.
 
-1. The default `LoginFlowIndexView` view is replaced. This view is called when you submit the login form. The replacement for this view, `RequestLoginFlowResourceView`, simply adds the HTTP Request to the context. This context is passed to authentication Providers.
-
-    Normally the Request is not included, as none of the providers require it.
-
-2. The Header Authentication Provider is injected into the providers, *before* the other authentication providers.
-
-    This ensures that Header auth is tried first, and if it fails the user can still use username/password.
+Home Assistant's own `/auth/login_flow` view handles the login. When it starts a header login flow, the provider reads the
+HTTP request from Home Assistant's `current_request` context variable to get the username header and the address of the
+proxy that sent it.
 
 
 ## Help! Everything is broken!
